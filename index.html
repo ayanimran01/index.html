@@ -1,0 +1,382 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>Hand-Controlled Three.js Particles</title>
+    
+    <style>
+        /* Mobile-First Reset and Layout */
+        body { 
+            margin: 0; 
+            overflow: hidden; 
+            background-color: #000000;
+        }
+        canvas { 
+            display: block; 
+            width: 100vw;
+            height: 100vh;
+        }
+        
+        /* UI Panel Styling (Modern, Clean) */
+        #ui-panel {
+            position: fixed;
+            top: 10px;
+            right: 10px;
+            background: rgba(10, 10, 10, 0.8);
+            backdrop-filter: blur(5px);
+            padding: 15px;
+            border-radius: 12px;
+            box-shadow: 0 4px 12px rgba(0, 0, 0, 0.4);
+            z-index: 10;
+            max-width: 90%;
+        }
+        #ui-panel h3 {
+            margin: 0 0 10px 0;
+            color: #E0E0E0;
+            font-family: sans-serif;
+            font-size: 1.1em;
+            border-bottom: 1px solid rgba(255, 255, 255, 0.1);
+            padding-bottom: 5px;
+        }
+        
+        /* Buttons */
+        .ui-button-container {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 8px;
+            margin-bottom: 10px;
+        }
+        .ui-button {
+            padding: 8px 12px;
+            border: 2px solid #4A90E2;
+            border-radius: 6px;
+            background: #202030;
+            color: white;
+            cursor: pointer;
+            font-size: 0.85em;
+            transition: background 0.2s, border-color 0.2s;
+            flex-grow: 1;
+        }
+        .ui-button:hover, .ui-button.active {
+            background: #4A90E2;
+            border-color: #6DBCFF;
+        }
+
+        /* Color Selector */
+        #color-selector-wrapper {
+            display: flex;
+            align-items: center;
+            gap: 10px;
+            margin-top: 5px;
+        }
+        #color-selector {
+            -webkit-appearance: none;
+            -moz-appearance: none;
+            appearance: none;
+            width: 35px;
+            height: 35px;
+            border: 3px solid #E0E0E0;
+            border-radius: 50%;
+            cursor: pointer;
+            padding: 0;
+            background: none;
+            overflow: hidden; /* Hide default color picker border */
+        }
+        #color-selector::-webkit-color-swatch {
+            border: none;
+            border-radius: 50%;
+        }
+        #color-selector::-moz-color-swatch {
+            border: none;
+            border-radius: 50%;
+        }
+    </style>
+</head>
+<body>
+    <video id="webcam" style="display: none;"></video>
+
+    <div id="ui-panel">
+        <h3>Templates</h3>
+        <div class="ui-button-container">
+            <button class="ui-button active" data-template="heart">💖 Hearts</button>
+            <button class="ui-button" data-template="flower">🌸 Flowers</button>
+            <button class="ui-button" data-template="saturn">🪐 Saturn</button>
+            <button class="ui-button" data-template="fireworks">💥 Fireworks</button>
+        </div>
+        
+        <h3>Color</h3>
+        <div id="color-selector-wrapper">
+            <input type="color" id="color-selector" value="#FFFFFF">
+            <label for="color-selector" style="color:#E0E0E0; font-family: sans-serif;">Pick a color</label>
+        </div>
+    </div>
+
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands@0.4/hands.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils@0.3/camera_utils.js"></script>
+    
+    <script>
+        // --- Core Three.js Setup ---
+        let scene, camera, renderer, clock;
+        let particles, particleGeometry;
+        const PARTICLE_COUNT = 150000; // Increased count for better visual density
+        
+        // --- System State ---
+        let currentTemplate = 'heart';
+        let currentColor = new THREE.Color(0xffffff);
+        let handTensionValue = 0.5; // Starts neutral
+        
+        // --- Initialization ---
+        init();
+
+        function init() {
+            // 1. Setup Three.js Scene
+            scene = new THREE.Scene();
+            camera = new THREE.PerspectiveCamera(75, window.innerWidth / window.innerHeight, 0.1, 100);
+            camera.position.z = 5;
+            clock = new THREE.Clock();
+
+            renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+            renderer.setSize(window.innerWidth, window.innerHeight);
+            renderer.setPixelRatio(window.devicePixelRatio); 
+            document.body.appendChild(renderer.domElement);
+
+            // 2. Create Particle System
+            createParticleSystem();
+
+            // 3. Start Hand Tracking and Listeners
+            setupListeners();
+            startHandTracking();
+
+            // 4. Start Render Loop
+            animate();
+        }
+
+        // --- Particle System Logic ---
+        function createParticleSystem() {
+            particleGeometry = new THREE.BufferGeometry();
+            const positions = new Float32Array(PARTICLE_COUNT * 3);
+            const velocities = new Float32Array(PARTICLE_COUNT * 3);
+            const originalPositions = new Float32Array(PARTICLE_COUNT * 3); // For template shape reference
+
+            for (let i = 0; i < PARTICLE_COUNT; i++) {
+                // Initialize position to the center
+                const x = (Math.random() - 0.5) * 0.1;
+                const y = (Math.random() - 0.5) * 0.1;
+                const z = (Math.random() - 0.5) * 0.1;
+                
+                positions[i * 3 + 0] = x;
+                positions[i * 3 + 1] = y;
+                positions[i * 3 + 2] = z;
+                
+                originalPositions[i * 3 + 0] = x;
+                originalPositions[i * 3 + 1] = y;
+                originalPositions[i * 3 + 2] = z;
+
+                // Random Initial Velocity (for expansion effects)
+                velocities[i * 3 + 0] = (Math.random() - 0.5) * 0.5;
+                velocities[i * 3 + 1] = (Math.random() - 0.5) * 0.5;
+                velocities[i * 3 + 2] = (Math.random() - 0.5) * 0.5;
+            }
+
+            particleGeometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+            particleGeometry.setAttribute('aVelocity', new THREE.BufferAttribute(velocities, 3));
+            particleGeometry.setAttribute('aOriginalPosition', new THREE.BufferAttribute(originalPositions, 3));
+            
+            const particleMaterial = new THREE.PointsMaterial({
+                color: currentColor,
+                size: 0.05,
+                sizeAttenuation: true, 
+                transparent: true,
+                depthWrite: false,
+                blending: THREE.AdditiveBlending 
+            });
+
+            particles = new THREE.Points(particleGeometry, particleMaterial);
+            scene.add(particles);
+        }
+
+        function updateParticleSystem(deltaTime) {
+            const positions = particles.geometry.attributes.position.array;
+            const originalPositions = particles.geometry.attributes.aOriginalPosition.array;
+            const velocities = particles.geometry.attributes.aVelocity.array;
+            const count = PARTICLE_COUNT * 3;
+            
+            // Hand tension: 0 (closed/contracted) to 1 (open/expanded)
+            const expansionFactor = 0.5 + handTensionValue * 1.5; // Scales from 0.5 to 2.0
+            const maxDistance = 3.0; // Max radius before reset
+            const resetStrength = 0.01; // How quickly particles reset
+
+            for (let i = 0; i < count; i += 3) {
+                let x = positions[i];
+                let y = positions[i + 1];
+                let z = positions[i + 2];
+                let dist = Math.sqrt(x*x + y*y + z*z);
+
+                // --- Particle Template Logic ---
+                if (currentTemplate === 'fireworks') {
+                    // Simple radial expansion influenced by hand tension
+                    positions[i] += velocities[i] * expansionFactor * deltaTime;
+                    positions[i + 1] += velocities[i + 1] * expansionFactor * deltaTime;
+                    positions[i + 2] += velocities[i + 2] * expansionFactor * deltaTime;
+                } else if (currentTemplate === 'saturn') {
+                    // Flattened ring shape (particles orbit)
+                    let angle = Math.atan2(y, x);
+                    let radius = dist * (1 + handTensionValue * 0.5); // Ring radius grows
+                    
+                    // Simple orbit around Z-axis
+                    positions[i] = Math.cos(angle + deltaTime * 0.5) * radius;
+                    positions[i + 1] = Math.sin(angle + deltaTime * 0.5) * radius;
+                    positions[i + 2] *= 0.99; // Damping Z movement to keep it flat
+                    maxDistance = 5.0;
+                } else if (currentTemplate === 'heart') {
+                    // Particles naturally converge to a heart shape (simplified)
+                    // The heart shape is defined by the original position attributes
+                    let targetX = originalPositions[i] * expansionFactor;
+                    let targetY = originalPositions[i + 1] * expansionFactor;
+                    let targetZ = originalPositions[i + 2] * expansionFactor;
+
+                    // Pull particle toward its 'target' shape position
+                    positions[i] += (targetX - x) * resetStrength;
+                    positions[i + 1] += (targetY - y) * resetStrength;
+                    positions[i + 2] += (targetZ - z) * resetStrength;
+                    maxDistance = 5.0; // Allow shape to expand more
+                } else if (currentTemplate === 'flower') {
+                    // Simple rotating petal structure (simplified)
+                    positions[i] *= 1.0 + deltaTime * 0.1 * expansionFactor; // Expand slowly
+                    positions[i + 1] += Math.sin(x * 10 + clock.getElapsedTime()) * 0.01 * expansionFactor;
+                    positions[i + 2] += Math.cos(y * 10 + clock.getElapsedTime()) * 0.01 * expansionFactor;
+                    maxDistance = 3.0;
+                }
+
+                // Particle Reset Condition
+                if (dist > maxDistance) {
+                    // Reset particle to center, ready to be expanded again
+                    positions[i] = 0;
+                    positions[i + 1] = 0;
+                    positions[i + 2] = 0;
+                }
+            }
+
+            particles.geometry.attributes.position.needsUpdate = true;
+            
+            // **Gesture Reaction 1: Particle Scaling**
+            // Size is directly proportional to hand tension (closing hand = smaller, opening hand = larger)
+            particles.material.size = 0.01 + handTensionValue * 0.05; 
+
+            // **Color Update**
+            particles.material.color.copy(currentColor);
+        }
+
+        // --- Render Loop ---
+        function animate() {
+            requestAnimationFrame(animate);
+
+            const deltaTime = clock.getDelta();
+            
+            updateParticleSystem(deltaTime);
+
+            renderer.render(scene, camera);
+        }
+
+
+        // --- Hand Tracking (MediaPipe) Logic ---
+        const videoElement = document.getElementById('webcam');
+
+        const hands = new Hands({locateFile: (file) => {
+          return `https://cdn.jsdelivr.net/npm/@mediapipe/hands@0.4/${file}`;
+        }});
+
+        hands.setOptions({
+            maxNumHands: 2, 
+            modelComplexity: 1, 
+            minDetectionConfidence: 0.5,
+            minTrackingConfidence: 0.5
+        });
+
+        hands.onResults((results) => {
+            if (results.multiHandLandmarks && results.multiHandLandmarks.length > 0) {
+                let totalTension = 0;
+                
+                results.multiHandLandmarks.forEach(landmarks => {
+                    // Key landmarks: 4 (Thumb Tip), 8 (Index Tip)
+                    const thumbTip = landmarks[4];
+                    const indexTip = landmarks[8];
+
+                    // Calculate 3D distance between the two tips
+                    const dx = thumbTip.x - indexTip.x;
+                    const dy = thumbTip.y - indexTip.y;
+                    const dz = thumbTip.z - indexTip.z;
+                    const distance = Math.sqrt(dx*dx + dy*dy + dz*dz);
+
+                    // Normalize distance (Calibration for mobile screen coordinates 0-1)
+                    const D_MIN = 0.05; // Distance when hand is closed (Tension=0)
+                    const D_MAX = 0.35; // Distance when hand is fully open (Tension=1)
+
+                    let tension = (distance - D_MIN) / (D_MAX - D_MIN);
+                    tension = Math.max(0.1, Math.min(1.0, tension)); // Clamp 0.1 to 1.0 (prevent full collapse)
+                    
+                    totalTension += tension;
+                });
+
+                // Use the average tension across all detected hands
+                handTensionValue = totalTension / results.multiHandLandmarks.length;
+            } else {
+                // Decay tension towards a neutral state (0.5) if no hand is detected
+                handTensionValue = handTensionValue * 0.95 + 0.5 * 0.05;
+            }
+        });
+
+        const cameraUtils = new Camera(videoElement, {
+            onFrame: async () => {
+                await hands.send({image: videoElement});
+            },
+            width: 640, 
+            height: 480
+        });
+
+        function startHandTracking() {
+            // Must handle the promise to ensure camera is ready
+            cameraUtils.start().catch(err => {
+                console.error("Failed to start camera:", err);
+                alert("Camera access denied or failed. Particle system will run without hand control.");
+            });
+        }
+        
+        // --- UI Event Listeners ---
+        function setupListeners() {
+            const uiPanel = document.getElementById('ui-panel');
+            
+            // Template Switcher
+            uiPanel.addEventListener('click', (event) => {
+                if (event.target.classList.contains('ui-button')) {
+                    const newTemplate = event.target.dataset.template;
+                    if (newTemplate) {
+                        currentTemplate = newTemplate;
+
+                        // Update active button state
+                        document.querySelectorAll('.ui-button').forEach(btn => btn.classList.remove('active'));
+                        event.target.classList.add('active');
+                        
+                        // Re-initialize particles for the new template's base shape
+                        createParticleSystem();
+                    }
+                }
+            });
+
+            // Color Selector
+            document.getElementById('color-selector').addEventListener('input', (event) => {
+                currentColor.set(event.target.value);
+            });
+            
+            // Handle window resize for mobile orientation changes
+            window.addEventListener('resize', () => {
+                camera.aspect = window.innerWidth / window.innerHeight;
+                camera.updateProjectionMatrix();
+                renderer.setSize(window.innerWidth, window.innerHeight);
+            });
+        }
+    </script>
+</body>
+</html>
