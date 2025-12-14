@@ -11,6 +11,7 @@
             margin: 0; 
             overflow: hidden; 
             background-color: #000000;
+            font-family: sans-serif;
         }
         canvas { 
             display: block; 
@@ -30,11 +31,426 @@
             box-shadow: 0 4px 12px rgba(0, 0, 0, 0.4);
             z-index: 10;
             max-width: 90%;
+            pointer-events: auto; /* Ensure panel is tappable */
         }
         #ui-panel h3 {
             margin: 0 0 10px 0;
             color: #E0E0E0;
-            font-family: sans-serif;
+            font-size: 1.1em;
+            border-bottom: 1px solid rgba(255, 255, 255, 0.1);
+            padding-bottom: 5px;
+        }
+        
+        .ui-button-container {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 8px;
+            margin-bottom: 10px;
+        }
+        .ui-button {
+            padding: 8px 12px;
+            border: 2px solid #4A90E2;
+            border-radius: 6px;
+            background: #202030;
+            color: white;
+            cursor: pointer;
+            font-size: 0.85em;
+            transition: background 0.2s, border-color 0.2s;
+            flex-grow: 1;
+        }
+        .ui-button:hover, .ui-button.active {
+            background: #4A90E2;
+            border-color: #6DBCFF;
+        }
+
+        #color-selector-wrapper {
+            display: flex;
+            align-items: center;
+            gap: 10px;
+            margin-top: 5px;
+        }
+        #color-selector {
+            -webkit-appearance: none;
+            -moz-appearance: none;
+            appearance: none;
+            width: 35px;
+            height: 35px;
+            border: 3px solid #E0E0E0;
+            border-radius: 50%;
+            cursor: pointer;
+            padding: 0;
+            background: none;
+            overflow: hidden; 
+        }
+
+        /* Status Message */
+        #status-message {
+            position: fixed;
+            bottom: 10px;
+            left: 50%;
+            transform: translateX(-50%);
+            background: rgba(255, 50, 50, 0.8);
+            color: white;
+            padding: 10px 15px;
+            border-radius: 8px;
+            z-index: 11;
+            display: none; 
+        }
+
+        /* Fullscreen Overlay for Camera Prompt (Crucial Fix) */
+        #camera-prompt-overlay {
+            position: fixed; 
+            top: 0; 
+            left: 0; 
+            width: 100%; 
+            height: 100%; 
+            background: rgba(0, 0, 0, 0.95); 
+            display: flex; 
+            flex-direction: column;
+            justify-content: center; 
+            align-items: center; 
+            z-index: 20; 
+            color: white; 
+            text-align: center;
+        }
+        #start-camera-button {
+            padding: 15px 30px; 
+            font-size: 1.2em; 
+            background: #4A90E2; 
+            color: white; 
+            border: none; 
+            border-radius: 8px; 
+            cursor: pointer;
+            margin-top: 20px;
+        }
+    </style>
+</head>
+<body>
+    <video id="webcam" style="display: none;"></video>
+    <div id="status-message"></div>
+
+    <div id="ui-panel">
+        <h3>Templates</h3>
+        <div class="ui-button-container">
+            <button class="ui-button active" data-template="heart">💖 Hearts</button>
+            <button class="ui-button" data-template="flower">🌸 Flowers</button>
+            <button class="ui-button" data-template="saturn">🪐 Saturn</button>
+            <button class="ui-button" data-template="fireworks">💥 Fireworks</button>
+        </div>
+        
+        <h3>Color</h3>
+        <div id="color-selector-wrapper">
+            <input type="color" id="color-selector" value="#FFFFFF">
+            <label for="color-selector" style="color:#E0E0E0;">Pick a color</label>
+        </div>
+    </div>
+    
+    <div id="camera-prompt-overlay">
+        <h2>Hand Tracking Activation</h2>
+        <p>Please tap the button to enable your camera. This is required for real-time gesture control.</p>
+        <button id="start-camera-button">Enable Camera</button>
+    </div>
+
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands@0.4/hands.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils@0.3/camera_utils.js"></script>
+    
+    <script>
+        // --- Core Three.js Setup ---
+        let scene, camera, renderer, clock;
+        let particles, particleGeometry;
+        const PARTICLE_COUNT = 150000; 
+        
+        // --- System State ---
+        let currentTemplate = 'heart';
+        let currentColor = new THREE.Color(0xffffff);
+        let handTensionValue = 0.5; // Starts neutral
+        
+        // --- Global Elements ---
+        const videoElement = document.getElementById('webcam');
+        const statusMessage = document.getElementById('status-message');
+        const cameraOverlay = document.getElementById('camera-prompt-overlay');
+
+
+        // --- Initialization ---
+        init();
+
+        function init() {
+            // 1. Setup Three.js Scene
+            scene = new THREE.Scene();
+            camera = new THREE.PerspectiveCamera(75, window.innerWidth / window.innerHeight, 0.1, 100);
+            camera.position.z = 5;
+            clock = new THREE.Clock();
+
+            renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+            renderer.setSize(window.innerWidth, window.innerHeight);
+            renderer.setPixelRatio(window.devicePixelRatio); 
+            document.body.appendChild(renderer.domElement);
+
+            // 2. Create Particle System
+            createParticleSystem();
+
+            // 3. Setup Listeners (Includes the new camera button listener)
+            setupListeners();
+            
+            // 4. Start Render Loop (Particles move slightly even without camera)
+            animate();
+        }
+
+        // --- Camera Handling Logic ---
+        function displayStatus(message, isError = false) {
+            statusMessage.textContent = message;
+            statusMessage.style.backgroundColor = isError ? 'rgba(255, 50, 50, 0.8)' : 'rgba(50, 200, 50, 0.8)';
+            statusMessage.style.display = 'block';
+            if (!isError) {
+                setTimeout(() => statusMessage.style.display = 'none', 3000);
+            }
+        }
+        
+        async function startHandTracking() {
+            try {
+                // Request Camera Permission Manually (Triggered by user click)
+                const stream = await navigator.mediaDevices.getUserMedia({ 
+                    video: { facingMode: 'user' } // Use front camera
+                });
+                
+                videoElement.srcObject = stream;
+                
+                videoElement.onloadedmetadata = () => {
+                    videoElement.play();
+                    
+                    // Initialize MediaPipe CameraUtils
+                    const cameraUtils = new Camera(videoElement, {
+                        onFrame: async () => {
+                            await hands.send({image: videoElement});
+                        },
+                        width: 640, 
+                        height: 480
+                    });
+
+                    cameraUtils.start();
+                    displayStatus("Camera connected. Start tracking your hands!");
+                    cameraOverlay.style.display = 'none'; // Hide the overlay on success
+                };
+
+            } catch (error) {
+                console.error("Camera access failed:", error);
+                
+                if (error.name === 'NotAllowedError' || error.name === 'PermissionDeniedError') {
+                    displayStatus("Camera permission denied. Hand tracking disabled.", true);
+                } else {
+                    displayStatus(`Camera error: ${error.message}. Hand tracking disabled.`, true);
+                }
+                cameraOverlay.style.display = 'none'; // Hide the overlay regardless of success/failure
+            }
+        }
+
+        // --- MediaPipe Hands Setup ---
+        const hands = new Hands({locateFile: (file) => {
+          return `https://cdn.jsdelivr.net/npm/@mediapipe/hands@0.4/${file}`;
+        }});
+
+        hands.setOptions({
+            maxNumHands: 2, 
+            modelComplexity: 1, 
+            minDetectionConfidence: 0.5,
+            minTrackingConfidence: 0.5
+        });
+
+        hands.onResults((results) => {
+            if (results.multiHandLandmarks && results.multiHandLandmarks.length > 0) {
+                let totalTension = 0;
+                
+                results.multiHandLandmarks.forEach(landmarks => {
+                    // Distance between Thumb Tip (4) and Index Tip (8)
+                    const thumbTip = landmarks[4];
+                    const indexTip = landmarks[8];
+
+                    const dx = thumbTip.x - indexTip.x;
+                    const dy = thumbTip.y - indexTip.y;
+                    const dz = thumbTip.z - indexTip.z;
+                    const distance = Math.sqrt(dx*dx + dy*dy + dz*dz);
+
+                    const D_MIN = 0.05; 
+                    const D_MAX = 0.35; 
+
+                    let tension = (distance - D_MIN) / (D_MAX - D_MIN);
+                    tension = Math.max(0.1, Math.min(1.0, tension));
+                    
+                    totalTension += tension;
+                });
+
+                handTensionValue = totalTension / results.multiHandLandmarks.length;
+            } else {
+                // Decay to neutral state
+                handTensionValue = handTensionValue * 0.95 + 0.5 * 0.05;
+            }
+        });
+
+
+        // --- Particle System Logic ---
+        function createParticleSystem() {
+            particleGeometry = new THREE.BufferGeometry();
+            const positions = new Float32Array(PARTICLE_COUNT * 3);
+            const velocities = new Float32Array(PARTICLE_COUNT * 3);
+            const originalPositions = new Float32Array(PARTICLE_COUNT * 3);
+
+            for (let i = 0; i < PARTICLE_COUNT; i++) {
+                // Initialize position slightly off center for visual interest
+                const x = (Math.random() - 0.5) * 0.5;
+                const y = (Math.random() - 0.5) * 0.5;
+                const z = (Math.random() - 0.5) * 0.5;
+                
+                positions[i * 3 + 0] = x;
+                positions[i * 3 + 1] = y;
+                positions[i * 3 + 2] = z;
+                
+                // Store initial/target position data
+                originalPositions[i * 3 + 0] = x;
+                originalPositions[i * 3 + 1] = y;
+                originalPositions[i * 3 + 2] = z;
+
+                // Random Initial Velocity
+                velocities[i * 3 + 0] = (Math.random() - 0.5) * 0.5;
+                velocities[i * 3 + 1] = (Math.random() - 0.5) * 0.5;
+                velocities[i * 3 + 2] = (Math.random() - 0.5) * 0.5;
+            }
+
+            particleGeometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+            particleGeometry.setAttribute('aVelocity', new THREE.BufferAttribute(velocities, 3));
+            particleGeometry.setAttribute('aOriginalPosition', new THREE.BufferAttribute(originalPositions, 3));
+            
+            const particleMaterial = new THREE.PointsMaterial({
+                color: currentColor,
+                size: 0.05,
+                sizeAttenuation: true, 
+                transparent: true,
+                depthWrite: false,
+                blending: THREE.AdditiveBlending 
+            });
+
+            if (particles) scene.remove(particles);
+            particles = new THREE.Points(particleGeometry, particleMaterial);
+            scene.add(particles);
+        }
+
+        function updateParticleSystem(deltaTime) {
+            const positions = particles.geometry.attributes.position.array;
+            const originalPositions = particles.geometry.attributes.aOriginalPosition.array;
+            const velocities = particles.geometry.attributes.aVelocity.array;
+            const count = PARTICLE_COUNT * 3;
+            
+            const expansionFactor = 0.5 + handTensionValue * 1.5; 
+            let maxDistance = 3.0;
+            const resetStrength = 0.01; 
+
+            for (let i = 0; i < count; i += 3) {
+                let x = positions[i];
+                let y = positions[i + 1];
+                let z = positions[i + 2];
+                let dist = Math.sqrt(x*x + y*y + z*z);
+
+                // --- Template Motion Logic ---
+                if (currentTemplate === 'fireworks') {
+                    // Simple radial expansion
+                    positions[i] += velocities[i] * expansionFactor * deltaTime;
+                    positions[i + 1] += velocities[i + 1] * expansionFactor * deltaTime;
+                    positions[i + 2] += velocities[i + 2] * expansionFactor * deltaTime;
+                } else if (currentTemplate === 'saturn') {
+                    // Orbiting flat ring
+                    let angle = Math.atan2(y, x);
+                    let radius = dist * (1 + handTensionValue * 0.5); 
+                    
+                    positions[i] = Math.cos(angle + deltaTime * 0.5) * radius;
+                    positions[i + 1] = Math.sin(angle + deltaTime * 0.5) * radius;
+                    positions[i + 2] *= 0.99; 
+                    maxDistance = 5.0;
+                } else if (currentTemplate === 'heart') {
+                    // Convergence/Pulse towards initial (heart-shaped) position
+                    let targetX = originalPositions[i] * expansionFactor;
+                    let targetY = originalPositions[i + 1] * expansionFactor;
+                    let targetZ = originalPositions[i + 2] * expansionFactor;
+
+                    positions[i] += (targetX - x) * resetStrength;
+                    positions[i + 1] += (targetY - y) * resetStrength;
+                    positions[i + 2] += (targetZ - z) * resetStrength;
+                    maxDistance = 5.0;
+                } else if (currentTemplate === 'flower') {
+                    // Twisting/Petal motion
+                    positions[i] *= 1.0 + deltaTime * 0.1 * expansionFactor; 
+                    positions[i + 1] += Math.sin(x * 10 + clock.getElapsedTime()) * 0.01 * expansionFactor;
+                    positions[i + 2] += Math.cos(y * 10 + clock.getElapsedTime()) * 0.01 * expansionFactor;
+                    maxDistance = 3.0;
+                }
+
+                // Particle Reset
+                if (dist > maxDistance) {
+                    positions[i] = 0;
+                    positions[i + 1] = 0;
+                    positions[i + 2] = 0;
+                }
+            }
+
+            particles.geometry.attributes.position.needsUpdate = true;
+            
+            // Hand Tension Controls: Scaling and Color Update
+            particles.material.size = 0.01 + handTensionValue * 0.05; 
+            particles.material.color.copy(currentColor);
+        }
+
+        // --- Render Loop ---
+        function animate() {
+            requestAnimationFrame(animate);
+
+            const deltaTime = clock.getDelta();
+            
+            updateParticleSystem(deltaTime);
+
+            renderer.render(scene, camera);
+        }
+
+
+        // --- UI Event Listeners ---
+        function setupListeners() {
+            const uiPanel = document.getElementById('ui-panel');
+            
+            // Template Switcher
+            uiPanel.addEventListener('click', (event) => {
+                if (event.target.classList.contains('ui-button')) {
+                    const newTemplate = event.target.dataset.template;
+                    if (newTemplate) {
+                        currentTemplate = newTemplate;
+
+                        document.querySelectorAll('.ui-button').forEach(btn => btn.classList.remove('active'));
+                        event.target.classList.add('active');
+                        
+                        // Reset particle positions for the new shape
+                        createParticleSystem();
+                    }
+                }
+            });
+
+            // Color Selector
+            document.getElementById('color-selector').addEventListener('input', (event) => {
+                currentColor.set(event.target.value);
+            });
+            
+            // *** CRITICAL FIX: Camera Button Listener ***
+            document.getElementById('start-camera-button').addEventListener('click', () => {
+                startHandTracking(); 
+                // The overlay will be hidden inside startHandTracking() on success or failure
+            });
+
+            // Handle window resize
+            window.addEventListener('resize', () => {
+                camera.aspect = window.innerWidth / window.innerHeight;
+                camera.updateProjectionMatrix();
+                renderer.setSize(window.innerWidth, window.innerHeight);
+            });
+        }
+    </script>
+</body>
+    </html>            font-family: sans-serif;
             font-size: 1.1em;
             border-bottom: 1px solid rgba(255, 255, 255, 0.1);
             padding-bottom: 5px;
